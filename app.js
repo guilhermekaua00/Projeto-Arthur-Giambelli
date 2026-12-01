@@ -140,7 +140,7 @@ async function videos() {
   try { list = await uploadsId() } catch (e) { console.warn('YouTube API:', e) }
   if (!list || !CONFIG.youtubeKey) return { list, v };
   const cache = store.get('yt', null);
-  if (cache && cache.l === list && Date.now() - cache.t < 36e5) return { list, v: cache.v };   // guarda por 1 hora para poupar cota
+  if (cache && cache.l === list && Date.now() - cache.t < 864e5) return { list, v: cache.v };   // guarda por 1 hora para poupar cota
   try {
     const r = await fetch(`${YT_API}playlistItems?part=snippet&maxResults=12&playlistId=${list}&key=${CONFIG.youtubeKey}`);
     if (!r.ok) throw new Error(r.status);
