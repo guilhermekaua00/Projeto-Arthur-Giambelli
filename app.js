@@ -6,8 +6,6 @@ const CONFIG = {
   youtubeKey: 'AIzaSyAgzzS8QuGuQamk7-dVnsHrTqtRi4jYS8g',                 // chave da YouTube Data API v3 (restrinja por referenciador ao domínio do site no Google Cloud)
   youtubeHandle: 'arthurgiambelli', // @ do canal (sem o @); com a chave, o site descobre sozinho a lista de vídeos
   youtubeChannelId: 'UC6_pEHE95km4mXapHR46B5Q', // opcional: ID do canal (UC...). Se preenchido, o player funciona mesmo sem chave
-  adminSalt: '48f1d7866f657f66',       // sal do hash da senha do painel
-  adminHash: '1f5cba60da404fe606dfa9cda0164bf240ee5c368be70da33c6f989fd1f1c3e4', // PBKDF2-SHA256 (200 mil iterações) da senha do painel; para trocar, ver README
   links: [                        // o primeiro deve ser o YouTube; adicione outras mídias do grupo
     { nome: 'YouTube', url: 'https://www.youtube.com/@arthurgiambelli', desc: 'Concertos, gravações e o documentário Alma Sonora de Limeira' },
     { nome: 'Instagram', url: 'https://www.instagram.com/arthurgiambelli/', desc: 'Novidades e bastidores' }
@@ -50,71 +48,93 @@ on('#links', e => e.innerHTML = CONFIG.links.map(l => `<li><a href="${esc(safe(l
 
 
 /* ===== AGENDA =====
-   Hoje salva no navegador (localStorage). Para valer para todos os visitantes,
-   troque getEvents/setEvents por chamadas a um back-end (Firebase, Supabase, planilha etc.). */
-const EXEMPLOS = [
-  { id: 1, t: 'Exemplo: concerto no Teatro Vitória', d: '2026-11-21', h: '20:00', l: 'Teatro Vitória, Limeira', u: '' },
-  { id: 2, t: 'Exemplo: apresentação no coreto', d: '2026-12-05', h: '16:00', l: 'Local a definir', u: '' }];
-const getEvents = () => store.get('eventos', EXEMPLOS);
-const setEvents = v => store.set('eventos', v);
-const sorted = () => getEvents().slice().sort((a, b) => (a.d + (a.h || '')).localeCompare(b.d + (b.h || '')));
+   Os eventos ficam no servidor (pasta api/ em PHP), então valem para todos os visitantes. */
+let EV = [], CSRF = '';
+async function api(url, metodo = 'GET', corpo) {
+  const h = { Accept: 'application/json' };
+  if (corpo) h['Content-Type'] = 'application/json';
+  if (CSRF) h['X-CSRF-Token'] = CSRF;
+  let r;
+  try { r = await fetch(url, { method: metodo, headers: h, credentials: 'same-origin', body: corpo ? JSON.stringify(corpo) : undefined }) }
+  catch { throw new Error('Sem conexão com o servidor. Tente de novo.') }
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) { const e = new Error(j.erro || 'Erro no servidor (' + r.status + ').'); e.status = r.status; throw e }
+  return j;
+}
+const sorted = () => EV.slice().sort((a, b) => (a.d + (a.h || '')).localeCompare(b.d + (b.h || '')));
+const hojeISO = () => new Date().toLocaleDateString('sv-SE');
 
 function renderEvents() {
   const el = $('#events'); if (!el) return;
-  const hoje = new Date().toLocaleDateString('sv-SE'), l = sorted().filter(e => e.d >= hoje).slice(0, +el.dataset.limit || 99);
+  const l = sorted().filter(e => e.d >= hojeISO()).slice(0, +el.dataset.limit || 99);
   el.innerHTML = l.length ? l.map(e => {
     const [, m, d] = e.d.split('-');
     return `<li><time datetime="${esc(e.d)}"><b>${+d}</b>${MES[m - 1]}</time><div><h3>${esc(e.t)}</h3><p>${[e.h, e.l].filter(Boolean).map(esc).join('<br>')}</p>${e.u ? `<a href="${esc(safe(e.u))}" target="_blank" rel="noopener">Mais informações</a>` : ''}</div></li>`
   }).join('')
     : '<li class="empty">Ainda não há datas marcadas. Acompanhe as novidades no Instagram e no YouTube.</li>';
 }
-const hojeISO = () => new Date().toLocaleDateString('sv-SE');
 function renderAdmin() {
   const el = $('#alist'); if (!el) return;
   el.innerHTML = sorted().map(e => `<li><span>${esc(e.d.split('-').reverse().join('/'))} · ${esc(e.t)}${e.d < hojeISO() ? ' <em class="past">data passada: não aparece na Agenda</em>' : ''}</span><button data-e="${e.id}">Editar</button><button data-x="${e.id}">Excluir</button></li>`).join('') || '<li>Nenhum evento cadastrado.</li>';
 }
 const refresh = () => { renderEvents(); renderAdmin() };
+async function carregar() {
+  try { EV = (await api('api/eventos.php')).eventos }
+  catch (e) {
+    const el = $('#events');
+    if (el) el.innerHTML = '<li class="empty">Não foi possível carregar a agenda agora. Tente de novo em instantes.</li>';
+    console.warn('Agenda:', e.message); return
+  }
+  refresh();
+}
 
-/* Painel de administração: arquivo CONFIG.adminPage, sem link no site */
+/* Painel de administração: página sem link no site; login e gravação são feitos pelo PHP */
 on('#ef', f => {
   const flash = (txt, tipo) => { const m = $('#msg'); m.textContent = txt; m.className = 'msg' + (tipo ? ' ' + tipo : ''); m.hidden = false };
-  f.onsubmit = ev => {
-    ev.preventDefault(); const all = getEvents(), edit = !!f.k.value;
-    const e = { id: +f.k.value || Date.now(), t: f.t.value.trim(), d: f.d.value, h: f.h.value, l: f.l.value.trim(), u: f.u.value.trim() };
-    setEvents(edit ? all.map(x => x.id == e.id ? e : x) : [...all, e]);
-    f.reset(); f.k.value = ''; $('#cancel').hidden = true; refresh();
-    const passado = e.d < hojeISO();
-    flash(`Evento “${e.t}” ${edit ? 'atualizado' : 'salvo'}.` + (passado ? ' Atenção: a data já passou, então ele não aparece na Agenda do site.' : ''), passado ? 'warn' : '');
-    const b = $(`#alist [data-e="${e.id}"]`); if (b) { const li = b.closest('li'); li.classList.add('novo'); li.scrollIntoView({ block: 'nearest' }) }
+  const show = ok => { $('#login').hidden = ok; $('#panel').hidden = !ok };
+  const limpar = () => { f.reset(); f.k.value = ''; $('#cancel').hidden = true };
+  const sair401 = e => { if (e.status === 401 || e.status === 403) { CSRF = ''; show(false); const er = $('#lerr'); er.textContent = 'Sua sessão terminou. Entre de novo.'; er.hidden = false; return true } };
+
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const edit = !!f.k.value, bt = f.querySelector('button.btn');
+    const e = { t: f.t.value.trim(), d: f.d.value, h: f.h.value, l: f.l.value.trim(), u: f.u.value.trim() };
+    bt.disabled = true;
+    try {
+      const r = edit ? await api('api/eventos.php?id=' + f.k.value, 'PUT', e) : await api('api/eventos.php', 'POST', e);
+      EV = r.eventos; limpar(); refresh();
+      const passado = e.d < hojeISO();
+      flash(`Evento “${e.t}” ${edit ? 'atualizado' : 'salvo'}.` + (passado ? ' Atenção: a data já passou, então ele não aparece na Agenda do site.' : ''), passado ? 'warn' : '');
+      const b = $(`#alist [data-e="${r.id}"]`); if (b) { const li = b.closest('li'); li.classList.add('novo'); li.scrollIntoView({ block: 'nearest' }) }
+    } catch (x) { if (!sair401(x)) flash(x.message, 'warn') }
+    bt.disabled = false;
   };
-  $('#cancel').onclick = () => { f.reset(); f.k.value = ''; $('#cancel').hidden = true; $('#msg').hidden = true };
-  $('#alist').onclick = ev => {
-    const b = ev.target.closest('button'); if (!b) return; const all = getEvents();
-    if (b.dataset.x && confirm('Excluir este evento?')) { setEvents(all.filter(e => e.id != b.dataset.x)); refresh(); flash('Evento excluído.') }
+  $('#cancel').onclick = () => { limpar(); $('#msg').hidden = true };
+  $('#alist').onclick = async ev => {
+    const b = ev.target.closest('button'); if (!b) return;
+    if (b.dataset.x && confirm('Excluir este evento?')) {
+      try { EV = (await api('api/eventos.php?id=' + b.dataset.x, 'DELETE')).eventos; refresh(); flash('Evento excluído.') }
+      catch (x) { if (!sair401(x)) flash(x.message, 'warn') }
+    }
     if (b.dataset.e) {
-      const e = all.find(x => x.id == b.dataset.e);
+      const e = EV.find(x => x.id == b.dataset.e); if (!e) return;
       f.k.value = e.id; f.t.value = e.t; f.d.value = e.d; f.h.value = e.h || ''; f.l.value = e.l || ''; f.u.value = e.u || '';
       $('#cancel').hidden = false; f.scrollIntoView({ behavior: 'smooth' })
     }
   };
-  const ss = { get() { try { return sessionStorage.getItem('adm') } catch { } }, set() { try { sessionStorage.setItem('adm', '1') } catch { } }, clear() { try { sessionStorage.removeItem('adm') } catch { } } };
-  const show = () => { const ok = ss.get() === '1'; $('#login').hidden = ok; $('#panel').hidden = !ok };
-  const enc = new TextEncoder();
-  const hashSenha = async t => {
-    const k = await crypto.subtle.importKey('raw', enc.encode(t), 'PBKDF2', false, ['deriveBits']);
-    const b = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: enc.encode(CONFIG.adminSalt), iterations: 200000 }, k, 256);
-    return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('')
-  };
   $('#login').onsubmit = async ev => {
     ev.preventDefault();
     const err = $('#lerr'), pw = $('#pw'), bt = $('#login button'); err.hidden = true; pw.removeAttribute('aria-invalid');
-    if (!crypto.subtle) { err.textContent = 'Abra o painel por https:// ou localhost.'; err.hidden = false; return }
-    bt.disabled = true; const ok = await hashSenha(pw.value) === CONFIG.adminHash; bt.disabled = false;
-    if (ok) { pw.value = ''; ss.set(); show(); f.t.focus() }
-    else { err.textContent = 'Senha incorreta. Confira e tente de novo.'; err.hidden = false; pw.setAttribute('aria-invalid', 'true'); pw.value = ''; pw.focus() }
+    bt.disabled = true;
+    try { CSRF = (await api('api/sessao.php', 'POST', { senha: pw.value })).csrf; pw.value = ''; show(true); f.t.focus() }
+    catch (x) { err.textContent = x.message; err.hidden = false; pw.setAttribute('aria-invalid', 'true'); pw.value = ''; pw.focus() }
+    bt.disabled = false;
   };
-  $('#logout').onclick = () => { ss.clear(); $('#msg').hidden = true; show(); $('#pw').focus() };
-  show();
+  $('#logout').onclick = async () => {
+    try { await api('api/sessao.php', 'DELETE') } catch { }
+    CSRF = ''; $('#msg').hidden = true; show(false); $('#pw').focus();
+  };
+  api('api/sessao.php').then(s => { CSRF = s.csrf; show(s.logado) }).catch(() => show(false));
 });
 
 /* ===== YOUTUBE: alimenta o player e as Notícias =====
@@ -140,7 +160,7 @@ async function videos() {
   try { list = await uploadsId() } catch (e) { console.warn('YouTube API:', e) }
   if (!list || !CONFIG.youtubeKey) return { list, v };
   const cache = store.get('yt', null);
-  if (cache && cache.l === list && Date.now() - cache.t < 864e5) return { list, v: cache.v };   // guarda por 1 hora para poupar cota
+  if (cache && cache.l === list && Date.now() - cache.t < 864e5) return { list, v: cache.v };   // guarda por 24 horas para poupar cota
   try {
     const r = await fetch(`${YT_API}playlistItems?part=snippet&maxResults=12&playlistId=${list}&key=${CONFIG.youtubeKey}`);
     if (!r.ok) throw new Error(r.status);
@@ -161,5 +181,4 @@ if ($('#player') || $('#news')) videos().then(({ list, v }) => {
     ? v.slice(1).map(x => `<a href="https://www.youtube.com/watch?v=${esc(x.id)}" target="_blank" rel="noopener"><img src="${esc(x.img)}" alt="" loading="lazy"><time datetime="${esc(x.d)}">${new Date(x.d).toLocaleDateString('pt-BR')}</time><h3>${esc(x.t)}</h3></a>`).join('')
     : '<p class="empty">Os vídeos mais recentes do canal aparecem aqui. Enquanto isso, acompanhe o grupo no YouTube e no Instagram.</p>');
 });
-
-refresh();
+carregar();
